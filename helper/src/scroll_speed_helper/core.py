@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Scroll Speed helper: rescales scrolling below the compositor.
 
@@ -16,8 +15,8 @@ clone and forwards every event untouched except what makes the view scroll:
 - pointing stick: the motion made while the middle button is held, which is
   what libinput turns into scrolling.
 
-Standard library only. Needs read access to the event nodes and write access
-to /dev/uinput (see the udev rule installed from the preferences).
+This module is standard library only. It needs read access to the event nodes
+and write access to /dev/uinput (see permission.py for the udev rule).
 """
 
 import argparse
@@ -1113,7 +1112,7 @@ class Helper:
                 self.postpone(mouse, error)
                 continue
             self.mice[path] = mouse
-            self.selector.register(mouse.fd, selectors.EVENT_READ, mouse)
+            self.watch(mouse)
 
     def postpone(self, mouse, error):
         """Leaves a mouse that could not be taken alone for a while, instead of
@@ -1136,11 +1135,19 @@ class Helper:
         if not mouse:
             return
         self.changed = True
+        self.unwatch(mouse)
+        mouse.close()
+
+    # The two hooks an event loop other than run() replaces.
+
+    def watch(self, mouse):
+        self.selector.register(mouse.fd, selectors.EVENT_READ, mouse)
+
+    def unwatch(self, mouse):
         try:
             self.selector.unregister(mouse.fd)
         except (KeyError, ValueError):
             pass
-        mouse.close()
 
     # -- control channel
 
@@ -1210,21 +1217,7 @@ class Helper:
         self.selector.register(wake_read, selectors.EVENT_READ, 'wake')
         try:
             while self.running:
-                now = time.monotonic()
-                if now >= self.next_scan:
-                    self.scan()
-                pending = [m for m in self.mice.values() if not m.grabbed]
-                for mouse in pending:
-                    try:
-                        self.changed |= mouse.try_grab()
-                    except OSError as error:
-                        self.release(mouse.path)
-                        self.postpone(mouse, error)
-                self.release_idle()
-                self.report()
-                timeout = 0.05 if any(not m.grabbed for m in self.mice.values()) \
-                    else max(0.0, self.next_scan - time.monotonic())
-                for key, _ in self.selector.select(timeout):
+                for key, _ in self.selector.select(self.tick()):
                     if key.data == 'stdin':
                         self.read_stdin()
                     elif key.data == 'wake':
@@ -1235,8 +1228,28 @@ class Helper:
                     elif self.mice.get(key.data.path) is key.data:
                         self.pump(key.data)
         finally:
-            for path in list(self.mice):
-                self.release(path)
+            self.release_all()
+
+    def tick(self):
+        """The periodic work: rescan, take the devices that are ready, report.
+        Returns how long the loop may sleep before the next call."""
+        if time.monotonic() >= self.next_scan:
+            self.scan()
+        for mouse in [m for m in self.mice.values() if not m.grabbed]:
+            try:
+                self.changed |= mouse.try_grab()
+            except OSError as error:
+                self.release(mouse.path)
+                self.postpone(mouse, error)
+        self.release_idle()
+        self.report()
+        if any(not m.grabbed for m in self.mice.values()):
+            return 0.05
+        return max(0.0, self.next_scan - time.monotonic())
+
+    def release_all(self):
+        for path in list(self.mice):
+            self.release(path)
 
     def pump(self, mouse):
         try:
@@ -1274,7 +1287,7 @@ def take_instance_lock():
 
 
 def probe():
-    """One-shot report used by the preferences window."""
+    """What the preferences window shows: the devices and their permissions."""
     devices = []
     clones = set()
     for path, name, phys, kind in list_input_devices():
@@ -1289,7 +1302,8 @@ def probe():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser = argparse.ArgumentParser(
+        prog='scroll-speed-helper run', description=__doc__.split('\n')[0])
     parser.add_argument('--vertical', type=float, default=1.0,
                         help='vertical wheel factor (1.0 leaves it unchanged)')
     parser.add_argument('--horizontal', type=float, default=None,
@@ -1308,13 +1322,7 @@ def main(argv=None):
                      help='what the --device nodes are (default: mouse)')
     parser.add_argument('--stdin-control', action='store_true',
                         help='read JSON configuration lines on stdin, exit on EOF')
-    parser.add_argument('--probe', action='store_true',
-                        help='print the detected devices and permissions, then exit')
     args = parser.parse_args(argv)
-
-    if args.probe:
-        print(json.dumps(probe()))
-        return 0
 
     try:
         lock = take_instance_lock()
@@ -1322,7 +1330,7 @@ def main(argv=None):
         log('cannot take the instance lock: %s' % error)
         return 4
     if lock is None:
-        log('another helper is already running (is the Scroll Speed extension enabled?)')
+        log('another helper is already running')
         return 3
 
     config = normalize_config({
@@ -1337,6 +1345,3 @@ def main(argv=None):
     helper.run()
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())

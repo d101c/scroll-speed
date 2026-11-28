@@ -8,9 +8,9 @@ import {ExtensionPreferences, gettext as _} from 'resource:///org/gnome/Shell/Ex
 
 import {
     SLIDER_MIN, SLIDER_MAX, sliderToFactor, factorToSlider, formatFactor,
-    settingsConfig, kindIsNeutral, summarize
+    settingsConfig, kindIsNeutral, summarize,
+    BUS_NAME, OBJECT_PATH, INTERFACE, INSTALL_COMMAND
 } from './model.js';
-import {RULE_PATH, ruleState, installArgv, removeArgv} from './permission.js';
 
 const PROBE_INTERVAL_S = 3;
 const SLIDER_MARKS = [0.25, 0.5, 1, 2, 4];
@@ -159,23 +159,32 @@ export default class ScrollSpeedPreferences extends ExtensionPreferences {
             pointingstick: _('Pointing stick'),
         };
 
-        const authorize = (argv, done) => {
-            let process;
-            try {
-                process = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
-            } catch (error) {
-                window.add_toast(new Adw.Toast({title: error.message}));
+        // Every exchange with the helper goes through the session bus; a call
+        // is also what makes the bus start it. Resolves to the reply, or to
+        // null with `installed` telling whether the bus knows the helper.
+        let closed = false;
+        const callHelper = (method, timeout = -1) => new Promise(resolve => {
+            Gio.DBus.session.call(BUS_NAME, OBJECT_PATH, INTERFACE, method, null,
+                null, Gio.DBusCallFlags.NONE, timeout, null, (connection, result) => {
+                    try {
+                        resolve({reply: connection.call_finish(result).deepUnpack()[0], installed: true});
+                    } catch (error) {
+                        resolve({
+                            reply: null,
+                            installed: !error.matches(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN),
+                        });
+                    }
+                });
+        });
+
+        // The helper asks for the password itself, so the answer can take as
+        // long as the dialog stays open.
+        const authorize = async (method, done) => {
+            const {reply} = await callHelper(method, GLib.MAXINT32);
+            if (closed)
                 return;
-            }
-            process.wait_check_async(null, (_process, result) => {
-                try {
-                    process.wait_check_finish(result);
-                    window.add_toast(new Adw.Toast({title: done}));
-                } catch {
-                    window.add_toast(new Adw.Toast({title: _('Nothing was changed')}));
-                }
-                refresh();
-            });
+            window.add_toast(new Adw.Toast({title: reply ? done : _('Nothing was changed')}));
+            refresh();
         };
 
         const buttonRow = (title, subtitle, label, onClick, suggested) => {
@@ -209,23 +218,49 @@ export default class ScrollSpeedPreferences extends ExtensionPreferences {
             return row;
         };
 
-        const render = (probe, rule) => {
+        const installRow = () => {
+            const box = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL,
+                spacing: 6,
+                margin_top: 12, margin_bottom: 12, margin_start: 12, margin_end: 12,
+            });
+            box.append(new Gtk.Label({label: _('Install the helper'), xalign: 0}));
+            box.append(new Gtk.Label({
+                label: _('Scrolling is rescaled by a small separate program. Run this once in a terminal, then come back here:'),
+                wrap: true,
+                xalign: 0,
+                css_classes: ['dim-label', 'caption'],
+            }));
+            box.append(new Gtk.Label({
+                label: INSTALL_COMMAND,
+                selectable: true,
+                wrap: true,
+                xalign: 0,
+                css_classes: ['monospace'],
+            }));
+            return new Adw.PreferencesRow({child: box, activatable: false});
+        };
+
+        const render = (probe, installed) => {
             for (const row of statusRows)
                 status.remove(row);
             statusRows = [];
 
-            const summary = summarize(probe, rule);
+            const summary = summarize(probe, installed);
             const config = settingsConfig(settings);
             touchpadGroup.visible = summary.devices.some(device => device.kind === 'touchpad');
             stickGroup.visible = summary.devices.some(device => device.kind === 'pointingstick');
             const installRule = () =>
-                authorize(installArgv(), _('Authorization granted'));
+                authorize('Authorize', _('Authorization granted'));
 
             switch (summary.kind) {
+            case 'helper-missing':
+                statusRows.push(installRow());
+                break;
             case 'helper-failed':
                 statusRows.push(new Adw.ActionRow({
                     title: _('The helper could not be started'),
-                    subtitle: _('Scroll Speed needs Python 3, which was not found.'),
+                    subtitle: _('Install it again with the command from its README, then reopen this window.'),
                 }));
                 break;
             case 'needs-authorization':
@@ -262,62 +297,33 @@ export default class ScrollSpeedPreferences extends ExtensionPreferences {
             for (const device of summary.devices)
                 statusRows.push(deviceRow(device, kindIsNeutral(config, device.kind)));
 
-            if (rule !== 'missing') {
+            if (probe && probe.rule !== 'missing') {
                 statusRows.push(buttonRow(
                     _('Remove the authorization'),
                     _('Deletes the udev rule. Access already granted lasts until the next restart.'),
                     _('Remove…'),
-                    () => authorize(removeArgv(), _('Authorization removed')), false));
+                    () => authorize('RemoveAuthorization', _('Authorization removed')), false));
             }
             for (const row of statusRows)
                 status.add(row);
         };
 
-        // The helper's --probe mode reports the devices and permissions as JSON.
-        const helper = this.dir.get_child('helper').get_child('scroll_speed_helper.py');
-        const rule = Gio.File.new_for_path(RULE_PATH);
-        let closed = false;
         let probing = false;
-
-        // 'missing', 'outdated' or 'current', from the contents of the rule file.
-        const readRule = () => new Promise(resolve => {
-            rule.load_contents_async(null, (_file, result) => {
-                try {
-                    const [, contents] = rule.load_contents_finish(result);
-                    resolve(ruleState(new TextDecoder().decode(contents)));
-                } catch {
-                    resolve(ruleState(null));
-                }
-            });
-        });
-
-        const runProbe = () => new Promise(resolve => {
-            let process;
-            try {
-                process = Gio.Subprocess.new(['python3', helper.get_path(), '--probe'],
-                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-            } catch {
-                resolve(null);
-                return;
-            }
-            process.communicate_utf8_async(null, null, (_process, result) => {
-                try {
-                    const [, stdout] = process.communicate_utf8_finish(result);
-                    resolve(process.get_successful() ? JSON.parse(stdout) : null);
-                } catch {
-                    resolve(null);
-                }
-            });
-        });
-
         async function refresh() {
             if (probing || closed)
                 return;
             probing = true;
-            const [probe, installed] = await Promise.all([runProbe(), readRule()]);
+            const {reply, installed} = await callHelper('Probe');
             probing = false;
-            if (!closed)
-                render(probe, installed);
+            if (closed)
+                return;
+            let probe = null;
+            try {
+                probe = reply ? JSON.parse(reply) : null;
+            } catch {
+                // an unreadable report is shown as a helper that failed
+            }
+            render(probe, installed);
         }
 
         refresh();

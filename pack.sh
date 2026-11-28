@@ -18,17 +18,14 @@ done
 
 gnome-extensions pack "$SRC" \
   --extra-source=model.js \
-  --extra-source=permission.js \
   --podir=po \
   --gettext-domain="$DOMAIN" \
   --schema=schemas/org.gnome.shell.extensions.scroll-speed.gschema.xml \
   --out-dir="$REPO" \
   --force
 
-# `gnome-extensions pack` flattens extra sources to their basename, so the
-# helper/ directory is added to the zip afterwards with its path preserved.
 # The licence is copied next to the code so the zip is self-contained.
 cp "$REPO/LICENSE" "$SRC/LICENSE"
-( cd "$SRC" && zip -q "$ZIP" helper/scroll_speed_helper.py LICENSE )
+( cd "$SRC" && zip -q "$ZIP" LICENSE )
 
 echo "Built: $ZIP"

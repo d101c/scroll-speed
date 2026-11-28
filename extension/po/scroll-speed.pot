@@ -111,7 +111,13 @@ msgid "The helper could not be started"
 msgstr ""
 
 #: prefs.js:231
-msgid "Scroll Speed needs Python 3, which was not found."
+msgid "Install it again with the command from its README, then reopen this window."
+msgstr ""
+
+msgid "Install the helper"
+msgstr ""
+
+msgid "Scrolling is rescaled by a small separate program. Run this once in a terminal, then come back here:"
 msgstr ""
 
 #: prefs.js:236

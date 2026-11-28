@@ -1,0 +1,31 @@
+# Publishes scroll-speed-helper on PyPI when a helper-v* tag is pushed.
+# Uses PyPI trusted publishing: no token is stored in this repository.
+name: Publish the helper
+
+on:
+  push:
+    tags: ['helper-v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        run: |
+          pip install dbus-fast
+          python -m unittest tests/test_transform.py tests/test_touchpad.py
+      - name: Build
+        run: |
+          pip install build
+          python -m build helper
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: helper/dist

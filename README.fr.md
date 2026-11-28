@@ -27,8 +27,18 @@ puis :
 gnome-extensions install --force scroll-speed@griffit.gmail.com.shell-extension.zip
 ```
 
-(Depuis un clone, `./pack.sh` construit ce zip.) Il faut Python 3, présent sur
-toutes les distributions GNOME.
+(Depuis un clone, `./pack.sh` construit ce zip.)
+
+Le défilement lui-même est mis à l'échelle par un petit programme à part,
+[`scroll-speed-helper`](helper/README.md), installé depuis PyPI :
+
+```bash
+pipx install scroll-speed-helper && scroll-speed-helper setup
+```
+
+(`pip install --user scroll-speed-helper` marche aussi.) `setup` enregistre
+l'assistant comme service D-Bus de votre session ; rien ne tourne tant que
+l'extension ne le demande pas.
 
 Fermez la session puis rouvrez-la (Wayland ne peut pas charger une nouvelle
 extension dans un Shell en cours d'exécution), activez *Scroll Speed*, ouvrez
@@ -39,7 +49,7 @@ ses préférences et :
    TrackPoint apparaissent quand l'ordinateur en a un). Le changement est
    immédiat ; la zone *Essayer* en bas sert à le sentir.
 
-Pour essayer sans fermer la session :
+Pour essayer l'assistant depuis un clone, sans rien installer :
 
 ```bash
 ./try-now.sh 0.5
@@ -55,8 +65,8 @@ jusqu'à Ctrl+C.
 périphérique ──► evdev (noyau) ──► assistant (capture + mise à l'échelle) ──► clone uinput ──► libinput ──► GNOME ──► applications
 ```
 
-`extension/helper/scroll_speed_helper.py` (Python, bibliothèque standard
-uniquement) capture chaque périphérique, crée un clone virtuel avec la même
+L'assistant (`helper/`, Python ; le code des périphériques n'utilise que la
+bibliothèque standard) capture chaque périphérique, crée un clone virtuel avec la même
 identité, et retransmet tous les événements tels quels sauf ce qui fait
 défiler :
 
@@ -79,15 +89,21 @@ défiler :
   maintenu, que libinput transforme en défilement, est multiplié par le
   facteur.
 
-L'extension lance l'assistant, lui envoie les réglages au fil des changements
-et l'arrête quand elle est désactivée. L'assistant s'arrête de lui-même si le
-Shell disparaît, ce qui rend les périphériques. Un périphérique dont la
+L'extension et l'assistant se parlent par D-Bus (`io.github.d101c.ScrollSpeed`
+sur le bus de session). L'extension ne lance aucun processus : son premier
+appel fait démarrer l'assistant par le bus, elle lui envoie les réglages au
+fil des changements et lui demande de s'arrêter quand elle est désactivée.
+L'assistant s'arrête de lui-même si le Shell quitte le bus, ce qui rend les
+périphériques. Un périphérique dont la
 vitesse est 1× n'est pas touché du tout.
 
 ### L'autorisation
 
 L'assistant doit lire les périphériques et en créer des virtuels.
-**Autoriser…** installe `/etc/udev/rules.d/70-scroll-speed.rules` via polkit :
+**Autoriser…** demande à l'assistant d'installer
+`/etc/udev/rules.d/70-scroll-speed.rules` via polkit (`pkexec`, avec une
+commande fixe ; `scroll-speed-helper authorize` fait de même depuis un
+terminal) :
 
 - accès à `/dev/uinput`, aux souris, aux pavés tactiles et aux TrackPoint pour
   l'utilisateur connecté sur le poste (`uaccess`, le mécanisme qu'udev emploie
@@ -164,6 +180,9 @@ Lua, l'assistant pourra être remplacé sans toucher aux préférences.
   réglage neutre (jamais au milieu d'un clic ou d'un toucher), à l'arrêt et
   sur SIGTERM, débranchement à chaud, un bouton maintenu ou un doigt posé
   retarde la capture, un second assistant refuse de démarrer ;
+- le service D-Bus sur un bus de session privé : démarré à la demande, arrêté
+  quand l'appelant qui a fixé la configuration s'en va, insensible à une
+  configuration mal formée ;
 - tests unitaires de la logique des préférences, et de la règle udev exacte
   qu'écrit la commande d'installation (`udevadm verify`).
 
@@ -171,8 +190,8 @@ Vérifié à la main sur GNOME 51 :
 
 - une souris virtuelle qui envoie 60/120 de cran fait défiler une fenêtre
   GTK 4 d'exactement 0,5 (12/120 donne 0,1 ; 240/120 donne 2) ;
-- l'extension dans un Shell sans écran : assistant lancé, réglages transmis,
-  arrêt à la désactivation, relance après un plantage ;
+- l'extension dans un Shell sans écran : assistant démarré par D-Bus,
+  réglages transmis, arrêt à la désactivation, rappel après un plantage ;
 - la règle udev dans `udevadm test` : souris, pavé tactile, TrackPoint et
   uinput reçoivent l'accès, pas le clavier, un clone retrouve son
   `MOUSE_DPI` ;

@@ -2,3 +2,5 @@
 extension/schemas/gschemas.compiled
 extension/locale/
 __pycache__/
+helper/dist/
+*.egg-info/

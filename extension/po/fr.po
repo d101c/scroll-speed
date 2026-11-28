@@ -76,8 +76,14 @@ msgstr "Autorisation accordée"
 msgid "The helper could not be started"
 msgstr "L'assistant n'a pas pu démarrer"
 
-msgid "Scroll Speed needs Python 3, which was not found."
-msgstr "Scroll Speed a besoin de Python 3, qui est introuvable."
+msgid "Install it again with the command from its README, then reopen this window."
+msgstr "Réinstallez-le avec la commande de son README, puis rouvrez cette fenêtre."
+
+msgid "Install the helper"
+msgstr "Installer l'assistant"
+
+msgid "Scrolling is rescaled by a small separate program. Run this once in a terminal, then come back here:"
+msgstr "Le défilement est mis à l'échelle par un petit programme à part. Lancez ceci une fois dans un terminal, puis revenez ici :"
 
 msgid "Authorization needed"
 msgstr "Autorisation nécessaire"

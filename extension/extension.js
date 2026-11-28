@@ -4,80 +4,79 @@ import GLib from 'gi://GLib';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {settingsConfig} from './model.js';
+import {BUS_NAME, OBJECT_PATH, INTERFACE, settingsConfig, configVariant} from './model.js';
 
-const SIGTERM = 15;
-// A helper that dies is restarted after a growing delay, a few times at most.
+// A helper that leaves the bus on its own is asked back after a growing
+// delay, a few times at most.
 const RESTART_DELAYS_S = [2, 10, 60];
-// A helper that lived this long is considered healthy again.
+// A helper that stayed this long is considered healthy again.
 const HEALTHY_AFTER_S = 120;
 
+// The scrolling itself is rescaled by a separate program, scroll-speed-helper,
+// which the session bus starts on demand. This extension only hands it the
+// settings: the helper works for as long as the shell stays on the bus, and
+// is told to stop when the extension is disabled.
 export default class ScrollSpeedExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._settings.connectObject('changed', () => this._sendConfig(), this);
         this._failures = 0;
-        this._startHelper();
+        this._startedAt = 0;
+        this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION, BUS_NAME,
+            Gio.BusNameWatcherFlags.NONE,
+            () => this._onAppeared(),
+            () => this._onVanished());
+        this._sendConfig();
     }
 
     disable() {
         this._settings.disconnectObject(this);
         this._settings = null;
+        Gio.bus_unwatch_name(this._watchId);
+        this._watchId = 0;
         if (this._restartId) {
             GLib.Source.remove(this._restartId);
             this._restartId = 0;
         }
-        this._stopHelper();
+        if (this._startedAt)
+            this._call('Stop', null);
+        this._startedAt = 0;
     }
 
-    // The helper takes JSON configuration lines on stdin and exits when stdin
-    // closes, so it never outlives the shell.
-    _startHelper() {
-        const script = this.dir.get_child('helper').get_child('scroll_speed_helper.py');
-        const launcher = new Gio.SubprocessLauncher({
-            flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_SILENCE,
-        });
-        let helper;
-        try {
-            helper = launcher.spawnv(['python3', script.get_path(), '--stdin-control']);
-        } catch (error) {
-            console.error(`Scroll Speed: cannot start the helper: ${error.message}`);
-            return;
-        }
+    _call(method, parameters) {
+        Gio.DBus.session.call(BUS_NAME, OBJECT_PATH, INTERFACE, method, parameters,
+            null, Gio.DBusCallFlags.NONE, -1, null, (connection, result) => {
+                try {
+                    connection.call_finish(result);
+                } catch (error) {
+                    // Not installed yet: the preferences explain what to do.
+                    if (!error.matches(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN))
+                        console.error(`Scroll Speed: ${method} failed: ${error.message}`);
+                }
+            });
+    }
 
-        const startedAt = GLib.get_monotonic_time();
-        this._helper = helper;
-        this._stdin = helper.get_stdin_pipe();
-        this._writing = false;
-        this._stale = false;
-        this._cancellable = new Gio.Cancellable();
-        helper.wait_async(this._cancellable, (_helper, result) => {
-            try {
-                helper.wait_finish(result);
-            } catch {
-                return; // cancelled by disable()
-            }
-            this._onHelperExit(startedAt);
-        });
+    // Calling the helper is also what makes the session bus start it.
+    _sendConfig() {
+        this._call('SetConfig', configVariant(settingsConfig(this._settings)));
+    }
+
+    // Also runs when the helper was started by someone else, such as the
+    // preferences window just after the helper was installed.
+    _onAppeared() {
+        this._startedAt = GLib.get_monotonic_time();
         this._sendConfig();
     }
 
-    _stopHelper() {
-        this._cancellable?.cancel();
-        this._cancellable = null;
-        this._helper?.send_signal(SIGTERM);
-        this._helper = null;
-        this._stdin = null;
-    }
-
-    _onHelperExit(startedAt) {
-        this._helper = null;
-        this._stdin = null;
-        this._cancellable = null;
-
-        const livedFor = (GLib.get_monotonic_time() - startedAt) / GLib.USEC_PER_SEC;
+    _onVanished() {
+        if (!this._startedAt)
+            return;
+        const livedFor = (GLib.get_monotonic_time() - this._startedAt) / GLib.USEC_PER_SEC;
+        this._startedAt = 0;
         if (livedFor > HEALTHY_AFTER_S)
             this._failures = 0;
+        if (this._restartId)
+            return;
         if (this._failures >= RESTART_DELAYS_S.length) {
             console.error('Scroll Speed: the helper keeps stopping, giving up');
             return;
@@ -85,37 +84,8 @@ export default class ScrollSpeedExtension extends Extension {
         const delay = RESTART_DELAYS_S[this._failures++];
         this._restartId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, delay, () => {
             this._restartId = 0;
-            this._startHelper();
+            this._sendConfig();
             return GLib.SOURCE_REMOVE;
         });
-    }
-
-    // One write at a time: a slider being dragged changes the settings faster
-    // than the pipe write completes, so the latest state is sent afterwards.
-    _sendConfig() {
-        const stdin = this._stdin;
-        if (!stdin)
-            return;
-        if (this._writing) {
-            this._stale = true;
-            return;
-        }
-        const line = new GLib.Bytes(new TextEncoder().encode(`${JSON.stringify(settingsConfig(this._settings))}\n`));
-        this._writing = true;
-        stdin.write_bytes_async(line, GLib.PRIORITY_DEFAULT, null,
-            (_stream, result) => {
-                try {
-                    stdin.write_bytes_finish(result);
-                } catch {
-                    return; // the helper is gone; its exit is handled elsewhere
-                }
-                if (this._stdin !== stdin)
-                    return;
-                this._writing = false;
-                if (this._stale) {
-                    this._stale = false;
-                    this._sendConfig();
-                }
-            });
     }
 }

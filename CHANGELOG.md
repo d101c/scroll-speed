@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4
+
+Changes asked by the extensions.gnome.org review.
+
+- The Python helper is no longer shipped inside the extension. It is a
+  package of its own, `scroll-speed-helper`, installed from PyPI
+  (`pipx install scroll-speed-helper && scroll-speed-helper setup`).
+- The extension and the helper talk over D-Bus (`io.github.d101c.ScrollSpeed`,
+  started on demand by the session bus). The extension and its preferences no
+  longer spawn any process.
+- The udev authorization is installed by the helper (`Authorize` over D-Bus,
+  or `scroll-speed-helper authorize`), not by the preferences.
+- The preferences show how to install the helper while it is missing.
+
 ## 0.3
 
 Changes made for the extensions.gnome.org review.
