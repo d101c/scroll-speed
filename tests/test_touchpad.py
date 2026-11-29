@@ -6,9 +6,9 @@ import struct
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'extension', 'helper'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'helper', 'src'))
 
-import scroll_speed_helper as h  # noqa: E402
+from scroll_speed_helper import core as h  # noqa: E402
 
 SYN = (h.EV_SYN, h.SYN_REPORT, 0)
 MSC_TIMESTAMP = 5

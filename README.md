@@ -25,8 +25,18 @@ Download `scroll-speed@griffit.gmail.com.shell-extension.zip` from the
 gnome-extensions install --force scroll-speed@griffit.gmail.com.shell-extension.zip
 ```
 
-(From a checkout, `./pack.sh` builds that zip.) It needs Python 3, which every
-GNOME distribution ships.
+(From a checkout, `./pack.sh` builds that zip.)
+
+The scrolling itself is rescaled by a small separate program,
+[`scroll-speed-helper`](helper/README.md), installed from PyPI:
+
+```bash
+pipx install scroll-speed-helper && scroll-speed-helper setup
+```
+
+(`pip install --user scroll-speed-helper` works too.) `setup` registers the
+helper as a D-Bus service of your session; nothing runs until the extension
+asks for it.
 
 Log out and back in (Wayland cannot load a new extension into a running
 shell), enable *Scroll Speed*, open its preferences and:
@@ -36,7 +46,7 @@ shell), enable *Scroll Speed*, open its preferences and:
    up when the computer has one). The change applies immediately; the *Try it*
    area at the bottom is there to feel it.
 
-To try it without logging out:
+To try the helper from a checkout, without installing anything:
 
 ```bash
 ./try-now.sh 0.5
@@ -51,7 +61,7 @@ speed of the wheel, the touchpad and the pointing stick until Ctrl+C.
 device ──► kernel evdev ──► helper (grab + rescale scrolling) ──► uinput clone ──► libinput ──► GNOME ──► apps
 ```
 
-`extension/helper/scroll_speed_helper.py` (Python, standard library only)
+The helper (`helper/`, Python; the device code is standard library only)
 grabs each device, creates a virtual clone with the same identity, and
 forwards every event unchanged except what makes the view scroll:
 
@@ -72,16 +82,19 @@ forwards every event unchanged except what makes the view scroll:
 - **Pointing stick.** The motion made while the middle button is held, which
   libinput turns into scrolling, is multiplied by the factor.
 
-The extension starts the helper, sends it the settings as they change, and
-stops it when the extension is disabled. The helper exits by itself if the
-shell goes away, which gives the devices back. A device whose speed is 1× is
+The extension and the helper talk over D-Bus (`io.github.d101c.ScrollSpeed`
+on the session bus). The extension spawns nothing: its first call makes the
+bus start the helper, it sends the settings as they change, and tells the
+helper to stop when the extension is disabled. The helper exits by itself if
+the shell leaves the bus, which gives the devices back. A device whose speed is 1× is
 not touched at all.
 
 ### The authorization
 
 The helper needs to read the devices and to create virtual ones.
-**Authorize…** installs `/etc/udev/rules.d/70-scroll-speed.rules` through
-polkit:
+**Authorize…** asks the helper to install
+`/etc/udev/rules.d/70-scroll-speed.rules` through polkit (`pkexec`, with a
+fixed command; `scroll-speed-helper authorize` does the same from a terminal):
 
 - access to `/dev/uinput` and to the event nodes of mice, touchpads and
   pointing sticks for the user logged in on the seat (`uaccess`, the mechanism
@@ -149,6 +162,8 @@ without changing the preferences.
   live, the device is given back on neutral settings (but never in the middle
   of a click or a touch), on exit and on SIGTERM, hot-unplug, a held button or
   a finger delays the grab, a second helper refuses to start;
+- the D-Bus service on a private session bus: started on demand, stops when
+  the caller that set the configuration leaves, ignores a malformed one;
 - unit tests of the preferences logic, and of the exact udev rule the install
   command writes (`udevadm verify`).
 
@@ -156,8 +171,8 @@ Checked by hand on GNOME 51:
 
 - a virtual mouse sending 60/120 of a notch makes a GTK 4 window scroll by
   exactly 0.5 (12/120 gives 0.1, 240/120 gives 2);
-- the extension in a headless shell: helper started, settings forwarded,
-  stopped on disable, restarted after a crash;
+- the extension in a headless shell: helper started over D-Bus, settings
+  forwarded, stopped on disable, asked back after a crash;
 - the udev rule in `udevadm test`: mice, the touchpad, the pointing stick and
   uinput get access, the keyboard does not, a clone gets its `MOUSE_DPI` back;
 - the polkit prompt and two-finger scrolling on a real touchpad (ThinkPad,

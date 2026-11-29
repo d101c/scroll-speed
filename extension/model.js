@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Pure helpers shared by the extension and its preferences.
+import GLib from 'gi://GLib';
+
+// Where scroll-speed-helper answers on the session bus.
+export const BUS_NAME = 'io.github.d101c.ScrollSpeed';
+export const OBJECT_PATH = '/io/github/d101c/ScrollSpeed';
+export const INTERFACE = 'io.github.d101c.ScrollSpeed1';
+
+// What installs the helper, shown in the preferences while it is missing.
+export const INSTALL_COMMAND = 'pipx install scroll-speed-helper && scroll-speed-helper setup';
 
 export const FACTOR_MIN = 0.1;
 export const FACTOR_MAX = 5;
@@ -35,7 +44,7 @@ export function formatFactor(factor, locale = undefined) {
 
 export const KINDS = ['mouse', 'touchpad', 'pointingstick'];
 
-// The configuration line understood by the helper.
+// The configuration understood by the helper.
 export function helperConfig({
     enabled, vertical, horizontalLinked, horizontal, acceleration,
     touchpad = 1, pointingstick = 1,
@@ -63,6 +72,14 @@ export function settingsConfig(settings) {
     });
 }
 
+// The same, as the argument of the helper's SetConfig method: (a{sv}).
+export function configVariant(config) {
+    const entries = {enabled: GLib.Variant.new_boolean(config.enabled)};
+    for (const key of ['vertical', 'horizontal', 'acceleration', 'touchpad', 'pointingstick'])
+        entries[key] = GLib.Variant.new_double(config[key]);
+    return new GLib.Variant('(a{sv})', [entries]);
+}
+
 // True when devices of that kind are left at their normal speed.
 export function kindIsNeutral(config, kind) {
     if (!config.enabled)
@@ -76,15 +93,17 @@ export function isNeutral(config) {
     return KINDS.every(kind => kindIsNeutral(config, kind));
 }
 
-// Turns a helper `--probe` report into what the preferences should show.
-// `probe` is null when the helper could not be run at all; `rule` is the
-// state of the udev rule: 'missing', 'outdated' (written by a version that
-// handled fewer devices) or 'current'.
-export function summarize(probe, rule) {
+// Turns the helper's Probe report into what the preferences should show.
+// `probe` is null when the helper did not answer; `installed` tells whether
+// the session bus knows it at all. The report carries the state of the udev
+// rule: 'missing', 'outdated' (written by a version that handled fewer
+// devices) or 'current'.
+export function summarize(probe, installed = true) {
     if (!probe)
-        return {kind: 'helper-failed', devices: []};
+        return {kind: installed ? 'helper-failed' : 'helper-missing', devices: []};
 
     const devices = probe.devices ?? [];
+    const rule = probe.rule ?? 'missing';
     // No /dev/uinput at all: the kernel module is not loaded, and authorizing
     // again would not change that.
     if (probe.uinput === 'missing' && rule !== 'missing')

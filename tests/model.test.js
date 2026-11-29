@@ -5,7 +5,6 @@ import Gio from 'gi://Gio';
 import System from 'system';
 
 import * as model from '../extension/model.js';
-import * as permission from '../extension/permission.js';
 
 let failures = 0;
 function check(name, actual, expected) {
@@ -65,50 +64,33 @@ check('configuration read from the settings', model.settingsConfig(fakeSettings)
 // -- status summary
 const mouse = {name: 'M', path: '/dev/input/event9', kind: 'mouse', access: true, active: true};
 const pad = {name: 'T', path: '/dev/input/event5', kind: 'touchpad', access: false, active: false};
-check('no helper', model.summarize(null, 'missing').kind, 'helper-failed');
-check('uinput denied', model.summarize({uinput: 'denied', devices: [mouse]}, 'missing').kind,
+check('helper not installed', model.summarize(null, false).kind, 'helper-missing');
+check('helper installed but silent', model.summarize(null, true).kind, 'helper-failed');
+check('uinput denied', model.summarize({uinput: 'denied', devices: [mouse], rule: 'missing'}).kind,
     'needs-authorization');
-check('uinput missing', model.summarize({uinput: 'missing', devices: []}, 'missing').kind,
+check('uinput missing', model.summarize({uinput: 'missing', devices: [], rule: 'missing'}).kind,
     'needs-authorization');
-check('uinput missing with the rule installed', model.summarize({uinput: 'missing', devices: []}, 'current').kind,
+check('uinput missing with the rule installed', model.summarize({uinput: 'missing', devices: [], rule: 'current'}).kind,
     'uinput-missing');
-check('mouse denied', model.summarize({uinput: 'ok', devices: [{...mouse, access: false}]}, 'missing').kind,
+check('mouse denied', model.summarize({uinput: 'ok', devices: [{...mouse, access: false}], rule: 'missing'}).kind,
     'needs-authorization');
 check('rule installed but still denied',
-    model.summarize({uinput: 'ok', devices: [{...mouse, access: false}]}, 'current').kind,
+    model.summarize({uinput: 'ok', devices: [{...mouse, access: false}], rule: 'current'}).kind,
     'authorization-pending');
 check('rule from a version that only knew mice',
-    model.summarize({uinput: 'ok', devices: [mouse, pad]}, 'outdated').kind, 'authorization-outdated');
+    model.summarize({uinput: 'ok', devices: [mouse, pad], rule: 'outdated'}).kind, 'authorization-outdated');
 check('an old rule is enough when only mice are there',
-    model.summarize({uinput: 'ok', devices: [mouse]}, 'outdated').kind, 'ready');
-check('no device', model.summarize({uinput: 'ok', devices: []}, 'current').kind, 'no-device');
-check('ready', model.summarize({uinput: 'ok', devices: [mouse]}, 'current'),
+    model.summarize({uinput: 'ok', devices: [mouse], rule: 'outdated'}).kind, 'ready');
+check('no device', model.summarize({uinput: 'ok', devices: [], rule: 'current'}).kind, 'no-device');
+check('ready', model.summarize({uinput: 'ok', devices: [mouse], rule: 'current'}),
     {kind: 'ready', devices: [mouse]});
 
-// -- privileged commands
-check('install runs through pkexec sh', permission.installArgv().slice(0, 3), ['pkexec', '/bin/sh', '-c']);
-check('remove deletes the rule', permission.removeScript().startsWith(`rm -f ${permission.RULE_PATH}`), true);
-check('rule state', [null, permission.ruleText(), '# an older rule\n'].map(permission.ruleState),
-    ['missing', 'current', 'outdated']);
-check('keyboards are excluded from every access rule',
-    permission.RULE_LINES.filter(line => line.includes('uaccess') && line.includes('SUBSYSTEM=="input"'))
-        .every(line => line.includes('ENV{ID_INPUT_KEYBOARD}!="1"')), true);
+// -- D-Bus argument
+check('configuration as a variant',
+    model.configVariant({enabled: true, vertical: 2, horizontal: 3, acceleration: 0.5, touchpad: 0.4, pointingstick: 0.6})
+        .print(true),
+    "({'enabled': <true>, 'vertical': <2.0>, 'horizontal': <3.0>, 'acceleration': <0.5>, 'touchpad': <0.40000000000000002>, 'pointingstick': <0.59999999999999998>},)");
 
-// The install script, pointed at a scratch file, must write exactly the rule
-// lines; udevadm then checks that the result is a valid rules file.
-const scratch = GLib.build_filenamev([GLib.get_tmp_dir(), `scroll-speed-rule-${GLib.get_monotonic_time()}.rules`]);
-const writeOnly = permission.installScript().split(' && udevadm')[0].replace(permission.RULE_PATH, scratch);
-const [, , , writeStatus] = GLib.spawn_sync(null, ['/bin/sh', '-c', writeOnly], null, GLib.SpawnFlags.SEARCH_PATH, null);
-const [, written] = GLib.file_get_contents(scratch);
-check('install script exit status', writeStatus, 0);
-check('install script writes the rule', new TextDecoder().decode(written), permission.ruleText());
-if (GLib.find_program_in_path('udevadm')) {
-    const [, out, err, verifyStatus] = GLib.spawn_sync(null, ['udevadm', 'verify', scratch], null,
-        GLib.SpawnFlags.SEARCH_PATH, null);
-    check(`udevadm verify accepts the rule ${new TextDecoder().decode(out)}${new TextDecoder().decode(err)}`.trim().split('\n')[0],
-        verifyStatus, 0);
-}
-Gio.File.new_for_path(scratch).delete(null);
 
 print(failures ? `\n${failures} FAILED` : '\nall passed');
 System.exit(failures ? 1 : 0);

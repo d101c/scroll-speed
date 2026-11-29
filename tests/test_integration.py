@@ -21,12 +21,12 @@ import tempfile
 import time
 import unittest
 
-HELPER_DIR = os.path.join(os.path.dirname(__file__), '..', 'extension', 'helper')
+HELPER_DIR = os.path.join(os.path.dirname(__file__), '..', 'helper', 'src')
 sys.path.insert(0, HELPER_DIR)
 
-import scroll_speed_helper as h  # noqa: E402
+from scroll_speed_helper import core as h  # noqa: E402
 
-HELPER = os.path.join(HELPER_DIR, 'scroll_speed_helper.py')
+HELPER_ARGV = [sys.executable, '-m', 'scroll_speed_helper', 'run']
 SOURCE_NAME = 'Scroll Speed Test Source'
 BTN_TRIGGER = 0x120
 ABS_X = 0x00
@@ -78,7 +78,7 @@ class HelperTestCase(unittest.TestCase):
         # (started by the extension) does not make these tests fail.
         lock_dir = tempfile.TemporaryDirectory()
         self.addCleanup(lock_dir.cleanup)
-        self.env = dict(os.environ, XDG_RUNTIME_DIR=lock_dir.name)
+        self.env = dict(os.environ, XDG_RUNTIME_DIR=lock_dir.name, PYTHONPATH=HELPER_DIR)
 
     def _close_source(self):
         if self.source >= 0:
@@ -99,7 +99,7 @@ class HelperTestCase(unittest.TestCase):
 
     def start(self, *args):
         self.helper = subprocess.Popen(
-            [sys.executable, HELPER, '--device', self.node, '--stdin-control', *args],
+            [*HELPER_ARGV, '--device', self.node, '--stdin-control', *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env)
         os.set_blocking(self.helper.stdout.fileno(), False)
 
@@ -273,7 +273,7 @@ class HelperIntegrationTest(HelperTestCase):
     def test_second_instance_refuses_to_start(self):
         self.start('--vertical', '0.5')
         self.wait_active()
-        second = subprocess.run([sys.executable, HELPER, '--device', self.node],
+        second = subprocess.run([*HELPER_ARGV, '--device', self.node],
                                 capture_output=True, text=True, timeout=10, env=self.env)
         self.assertEqual(second.returncode, 3)
         self.assertIn('already running', second.stderr)
@@ -292,11 +292,12 @@ class HelperIntegrationTest(HelperTestCase):
         self.assertIsNone(self.helper.poll())
 
     def test_probe_reports_permissions(self):
-        result = subprocess.run([sys.executable, HELPER, '--probe'],
-                                capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, '-m', 'scroll_speed_helper', 'probe'],
+                                capture_output=True, text=True, check=True, env=self.env)
         report = json.loads(result.stdout)
         self.assertEqual(report['uinput'], 'ok')
         self.assertIsInstance(report['devices'], list)
+        self.assertIn(report['rule'], ('missing', 'outdated', 'current'))
 
 
 def absinfo(low, high, res=0):
